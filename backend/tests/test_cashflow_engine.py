@@ -24,7 +24,8 @@ def db():
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)
     s = sessionmaker(bind=engine)()
-    s.add(PlaidItem(item_id="item", access_token="x"))
+    s.add(PlaidItem(item_id="item", access_token="x", institution_name="Bank of America",
+                    last_synced_at=datetime(2026, 12, 20, 8, tzinfo=timezone.utc)))
     s.add(Account(account_id="chk", item_id="item", name="BofA Checking", type="depository",
                   subtype="checking", balance=10052.04,
                   balance_updated_at=datetime(2026, 12, 20, 8, tzinfo=timezone.utc)))
@@ -194,3 +195,19 @@ def test_card_minimums_stop_after_full_promo_payoff(db):
     proj = build_projection(db, 180, today=TODAY)
     mins = [r["scheduled_date"] for r in proj["entries"] if r["source_type"] == "card"]
     assert mins == [date(2027, 1, 15), date(2027, 2, 15), date(2027, 3, 15)]
+
+
+def test_data_warnings(db):
+    proj = build_projection(db, 30, today=TODAY)
+    assert proj["data_warnings"] == []
+
+    item = db.get(PlaidItem, "item")
+    item.last_synced_at = datetime(2026, 10, 11, 15, tzinfo=timezone.utc)
+    db.add(Account(account_id="sw", item_id="item", name="Southwest Visa", type="credit", subtype="credit card",
+                   statement_balance=9061.04, statement_due_date=date(2026, 7, 7), autopay_type="statement",
+                   liabilities_updated_at=datetime(2026, 7, 10, tzinfo=timezone.utc)))
+    db.commit()
+    w = {x["kind"]: x["message"] for x in build_projection(db, 30, today=TODAY)["data_warnings"]}
+    assert "since on Oct 11" not in w["checking_sync"]
+    assert "hasn't synced since Oct 11" in w["checking_sync"] and "Reconnect Bank of America" in w["checking_sync"]
+    assert "Southwest Visa (last updated Jul 10)" in w["card_statements"]

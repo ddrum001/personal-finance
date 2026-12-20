@@ -26,13 +26,17 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from .models import Account, AppSetting, CashflowEntry, CashflowOverride, PromoBalance, Transaction
+from .models import (
+    Account, AppSetting, CashflowEntry, CashflowOverride, PlaidItem, PromoBalance, Transaction,
+)
 
 LOOKBACK_DAYS = 14          # how far back to look for scheduled items that may not have posted yet
 MATCH_EARLY_DAYS = 5        # a transaction may post this many days before its scheduled date
 MATCH_LATE_DAYS = 7         # …or this many days after
 CARD_SPEND_MONTHS = 3       # months of card spending used to forecast future statement balances
 DEFAULT_PROMO_LEAD_DAYS = 14
+STALE_SYNC_DAYS = 3         # bank connection hasn't synced in this long → probably needs reconnecting
+STALE_STATEMENT_DAYS = 35   # card statement info older than this → refresh liabilities
 
 RECURRENCES = ("weekly", "biweekly", "semimonthly", "monthly", "bimonthly", "quarterly", "yearly")
 
@@ -411,6 +415,61 @@ def set_cushion(db: Session, value: float) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Data freshness
+# ---------------------------------------------------------------------------
+
+def _days_since(ts, today: date) -> Optional[int]:
+    if ts is None:
+        return None
+    d = ts.date() if hasattr(ts, "date") else ts
+    return (today - d).days
+
+
+def data_warnings(db: Session, checking: list[Account], today: date) -> list[dict]:
+    """Problems with the underlying data that make the projection unreliable."""
+    warnings = []
+
+    for acct in checking:
+        item = db.get(PlaidItem, acct.item_id)
+        inst = (item.institution_name if item else None) or "the bank"
+        label = f"{acct.nickname or acct.name}{f' ····{acct.mask}' if acct.mask else ''}"
+        synced = _days_since(item.last_synced_at, today) if item else None
+        if synced is None or synced > STALE_SYNC_DAYS:
+            when = (f"since {item.last_synced_at.date().strftime('%b %-d')}"
+                    if item and item.last_synced_at else "yet")
+            warnings.append({
+                "kind": "checking_sync",
+                "severity": "error",
+                "message": f"{label} hasn't synced {when} — the balance and posted transactions are out of date. "
+                           f"Reconnect {inst} under Setup.",
+            })
+        elif acct.balance_updated_at is None or _days_since(acct.balance_updated_at, today) > STALE_SYNC_DAYS:
+            warnings.append({
+                "kind": "checking_balance",
+                "severity": "warning",
+                "message": f"{label} balance hasn't been refreshed recently. Click Refresh Balance.",
+            })
+
+    stale_cards = []
+    for acct in db.query(Account).filter(Account.type == "credit", Account.is_excluded == False).all():
+        if not acct.autopay_type:
+            continue
+        age = _days_since(acct.liabilities_updated_at, today)
+        if age is None or age > STALE_STATEMENT_DAYS:
+            stale_cards.append((acct.nickname or acct.name, acct.liabilities_updated_at))
+    if stale_cards:
+        oldest = min((t for _, t in stale_cards if t), default=None)
+        since = f" (last updated {oldest.date().strftime('%b %-d')})" if oldest else ""
+        warnings.append({
+            "kind": "card_statements",
+            "severity": "warning",
+            "message": f"Statement balances and due dates are out of date for {', '.join(n for n, _ in stale_cards)}{since}. "
+                       "Refresh them on the Credit Cards tab — card payments below may be wrong.",
+        })
+    return warnings
+
+
+# ---------------------------------------------------------------------------
 # Projection
 # ---------------------------------------------------------------------------
 
@@ -517,6 +576,7 @@ def build_projection(db: Session, days: int, today: Optional[date] = None) -> di
             for a in checking
         ],
         "cushion": cushion,
+        "data_warnings": data_warnings(db, checking, today),
         "low_point": low,
         "first_below_cushion": first_below,
         "ending_balance": running,

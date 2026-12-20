@@ -466,6 +466,22 @@ export default function CashflowTab() {
         <div style={{ textAlign: 'center', padding: 40, color: '#888', fontSize: 14 }}>Loading…</div>
       ) : (
         <>
+          {/* Data freshness warnings */}
+          {projection.data_warnings?.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 16 }}>
+              {projection.data_warnings.map((w) => (
+                <div key={w.kind} style={{
+                  borderRadius: 8, padding: '10px 12px', fontSize: 13,
+                  background: w.severity === 'error' ? '#fef2f2' : '#fffbeb',
+                  border: `1px solid ${w.severity === 'error' ? '#fecaca' : '#fde68a'}`,
+                  color: w.severity === 'error' ? '#991b1b' : '#92400e',
+                }}>
+                  <strong>{w.severity === 'error' ? 'Projection is unreliable: ' : 'Heads up: '}</strong>{w.message}
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Summary cards */}
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 20 }}>
             <div style={card}>
