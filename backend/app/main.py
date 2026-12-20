@@ -47,6 +47,15 @@ _MIGRATIONS = [
     "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS notes TEXT",
     "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS original_description TEXT",
     "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS short_name VARCHAR",
+    # Cashflow v2
+    "ALTER TABLE cashflow_entries ADD COLUMN IF NOT EXISTS second_day INTEGER",
+    "ALTER TABLE cashflow_entries ADD COLUMN IF NOT EXISTS weekend_adjust VARCHAR",
+    "ALTER TABLE cashflow_entries ADD COLUMN IF NOT EXISTS is_estimate BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE cashflow_entries ADD COLUMN IF NOT EXISTS match_text VARCHAR",
+    "ALTER TABLE promo_balances ADD COLUMN IF NOT EXISTS payoff_plan VARCHAR NOT NULL DEFAULT 'checking'",
+    "ALTER TABLE promo_balances ADD COLUMN IF NOT EXISTS payoff_date DATE",
+    # Card autopay payments are now generated on the fly; drop the old stored copies so they aren't double-counted
+    "DELETE FROM cashflow_entries WHERE is_autopay = TRUE",
 ]
 _SEEDS = [
     # Only hide true transfer/internal categories — NOT rewards or fees

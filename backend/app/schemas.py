@@ -144,8 +144,12 @@ class CashflowEntryCreate(BaseModel):
     amount: float
     notes: Optional[str] = None
     is_recurring: bool = False
-    recurrence: Optional[str] = None       # monthly | biweekly | weekly | quarterly | yearly
+    recurrence: Optional[str] = None       # weekly | biweekly | semimonthly | monthly | bimonthly | quarterly | yearly
     recurrence_end_date: Optional[date] = None
+    second_day: Optional[int] = None
+    weekend_adjust: Optional[str] = None   # None | before | after
+    is_estimate: bool = False
+    match_text: Optional[str] = None
     account_id: Optional[str] = None
 
 
@@ -158,6 +162,10 @@ class CashflowEntryOut(BaseModel):
     is_recurring: bool
     recurrence: Optional[str]
     recurrence_end_date: Optional[date]
+    second_day: Optional[int] = None
+    weekend_adjust: Optional[str] = None
+    is_estimate: bool = False
+    match_text: Optional[str] = None
     account_id: Optional[str] = None
 
     model_config = {"from_attributes": True}
@@ -169,6 +177,8 @@ class PromoBalanceCreate(BaseModel):
     current_amount: float
     promo_end_date: date
     promo_type: str = "balance_transfer"
+    payoff_plan: str = "checking"          # checking | rollover | none
+    payoff_date: Optional[date] = None
     notes: Optional[str] = None
 
 
@@ -179,6 +189,8 @@ class PromoBalanceOut(BaseModel):
     current_amount: float
     promo_end_date: date
     promo_type: str = "balance_transfer"
+    payoff_plan: str = "checking"
+    payoff_date: Optional[date] = None
     notes: Optional[str]
 
     model_config = {"from_attributes": True}

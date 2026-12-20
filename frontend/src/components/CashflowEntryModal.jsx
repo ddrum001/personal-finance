@@ -3,7 +3,9 @@ import { useState } from 'react'
 const RECURRENCE_OPTIONS = [
   { value: 'weekly', label: 'Weekly' },
   { value: 'biweekly', label: 'Every 2 weeks' },
+  { value: 'semimonthly', label: 'Twice a month (e.g. 1st & 15th)' },
   { value: 'monthly', label: 'Monthly' },
+  { value: 'bimonthly', label: 'Every 2 months' },
   { value: 'quarterly', label: 'Quarterly' },
   { value: 'yearly', label: 'Yearly' },
 ]
@@ -24,6 +26,10 @@ export default function CashflowEntryModal({ entry, onClose, onSave }) {
   const [isRecurring, setIsRecurring] = useState(entry?.is_recurring ?? false)
   const [recurrence, setRecurrence] = useState(entry?.recurrence ?? 'monthly')
   const [recurrenceEndDate, setRecurrenceEndDate] = useState(entry?.recurrence_end_date ?? '')
+  const [secondDay, setSecondDay] = useState(entry?.second_day ? String(entry.second_day) : '15')
+  const [weekendAdjust, setWeekendAdjust] = useState(entry?.weekend_adjust ?? '')
+  const [isEstimate, setIsEstimate] = useState(entry?.is_estimate ?? false)
+  const [matchText, setMatchText] = useState(entry?.match_text ?? '')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
 
@@ -42,6 +48,10 @@ export default function CashflowEntryModal({ entry, onClose, onSave }) {
         is_recurring: isRecurring,
         recurrence: isRecurring ? recurrence : null,
         recurrence_end_date: isRecurring && recurrenceEndDate ? recurrenceEndDate : null,
+        second_day: isRecurring && recurrence === 'semimonthly' ? parseInt(secondDay, 10) || 15 : null,
+        weekend_adjust: weekendAdjust || null,
+        is_estimate: isEstimate,
+        match_text: matchText.trim() || null,
       })
       onClose()
     } catch (err) {
@@ -76,7 +86,7 @@ export default function CashflowEntryModal({ entry, onClose, onSave }) {
 
           {/* Date */}
           <div>
-            <label style={labelStyle}>Date</label>
+            <label style={labelStyle}>{isRecurring ? 'First date' : 'Date'}</label>
             <input
               type="date"
               value={date}
@@ -134,6 +144,27 @@ export default function CashflowEntryModal({ entry, onClose, onSave }) {
             />
           </div>
 
+          {/* Estimate toggle */}
+          <div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 13, fontWeight: 600, color: '#555' }}>
+              <input type="checkbox" checked={isEstimate} onChange={(e) => setIsEstimate(e.target.checked)} />
+              Amount varies (treat as a forecast until confirmed)
+            </label>
+          </div>
+
+          {/* Match text */}
+          <div>
+            <label style={labelStyle}>
+              Bank description contains <span style={{ color: '#aaa', fontWeight: 400 }}>(optional — used to spot it when it posts{isEstimate ? ' and to estimate from past bills' : ''})</span>
+            </label>
+            <input
+              value={matchText}
+              onChange={(e) => setMatchText(e.target.value)}
+              placeholder="e.g. PGANDE, SERVBANK, VERILY"
+              style={inputStyle}
+            />
+          </div>
+
           {/* Recurring toggle */}
           <div>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 13, fontWeight: 600, color: '#555' }}>
@@ -158,6 +189,27 @@ export default function CashflowEntryModal({ entry, onClose, onSave }) {
                   {RECURRENCE_OPTIONS.map((o) => (
                     <option key={o.value} value={o.value}>{o.label}</option>
                   ))}
+                </select>
+              </div>
+              {recurrence === 'semimonthly' && (
+                <div>
+                  <label style={labelStyle}>Second day of the month <span style={{ color: '#aaa', fontWeight: 400 }}>(first day comes from the date above)</span></label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="31"
+                    value={secondDay}
+                    onChange={(e) => setSecondDay(e.target.value)}
+                    style={inputStyle}
+                  />
+                </div>
+              )}
+              <div>
+                <label style={labelStyle}>If it falls on a weekend</label>
+                <select value={weekendAdjust} onChange={(e) => setWeekendAdjust(e.target.value)} style={inputStyle}>
+                  <option value="">Keep the date</option>
+                  <option value="before">Move to the Friday before</option>
+                  <option value="after">Move to the Monday after</option>
                 </select>
               </div>
               <div>

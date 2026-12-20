@@ -88,11 +88,41 @@ class CashflowEntry(Base):
     amount = Column(Float, nullable=False)          # positive = income, negative = expense
     notes = Column(String, nullable=True)
     is_recurring = Column(Boolean, default=False)
-    recurrence = Column(String, nullable=True)      # monthly | biweekly | weekly | quarterly | yearly
+    recurrence = Column(String, nullable=True)      # weekly | biweekly | semimonthly | monthly | bimonthly | quarterly | yearly
     recurrence_end_date = Column(Date, nullable=True)
+    second_day = Column(Integer, nullable=True)     # semimonthly only: the second day of the month (first comes from `date`)
+    weekend_adjust = Column(String, nullable=True)  # None | "before" | "after" — shift weekend dates to a business day
+    is_estimate = Column(Boolean, default=False, nullable=False)  # True → occurrences start as "forecast" until confirmed
+    match_text = Column(String, nullable=True)      # text to find the real checking transaction (e.g. "SERVBANK")
     account_id = Column(String, ForeignKey("accounts.account_id", ondelete="SET NULL"), nullable=True)
-    is_autopay = Column(Boolean, default=False, nullable=False)
+    is_autopay = Column(Boolean, default=False, nullable=False)  # legacy; card autopay is now generated, not stored
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class CashflowOverride(Base):
+    """Per-occurrence change to a projected cashflow item.
+
+    source_key identifies what generated the occurrence: "entry:<id>", "card:<account_id>" or "promo:<id>".
+    occurrence_date is the originally scheduled date, so the override survives edits to amount/date.
+    """
+    __tablename__ = "cashflow_overrides"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    source_key = Column(String, nullable=False, index=True)
+    occurrence_date = Column(Date, nullable=False)
+    status = Column(String, nullable=True)          # None | "confirmed" | "posted" | "skipped"
+    amount = Column(Float, nullable=True)           # replaces the projected amount
+    date = Column(Date, nullable=True)              # moves the occurrence
+    notes = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class AppSetting(Base):
+    """Simple key/value settings (e.g. cashflow cushion)."""
+    __tablename__ = "app_settings"
+
+    key = Column(String, primary_key=True)
+    value = Column(String, nullable=True)
 
 
 class CategoryKeyword(Base):
@@ -176,5 +206,7 @@ class PromoBalance(Base):
     current_amount = Column(Float, nullable=False)    # manually updated as payments are made
     promo_end_date = Column(Date, nullable=False)     # 0% period expires — must be paid by this date
     promo_type = Column(String, nullable=False, default="balance_transfer")  # "purchases" | "balance_transfer"
+    payoff_plan = Column(String, nullable=False, default="checking")  # "checking" (lump sum) | "rollover" | "none"
+    payoff_date = Column(Date, nullable=True)         # planned lump-sum date; default = promo_end_date - 14 days
     notes = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())

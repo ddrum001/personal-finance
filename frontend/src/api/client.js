@@ -527,7 +527,49 @@ export async function deleteCashflowEntry(id) {
   if (!res.ok) throw new Error(await res.text())
 }
 
-export async function getCashflowProjection(days = 14) {
+export async function setCashflowOverride(body) {
+  const res = await fetch(`${BASE}/cashflow/overrides`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (!res.ok) throw new Error(await res.text())
+  return res.json()
+}
+
+export async function clearCashflowOverride(sourceKey, occurrenceDate) {
+  const params = new URLSearchParams({ source_key: sourceKey, occurrence_date: occurrenceDate })
+  const res = await fetch(`${BASE}/cashflow/overrides?${params}`, { method: 'DELETE' })
+  if (!res.ok) throw new Error(await res.text())
+}
+
+export async function getCashflowSettings() {
+  const res = await fetch(`${BASE}/cashflow/settings`)
+  if (!res.ok) throw new Error(await res.text())
+  return res.json()
+}
+
+export async function saveCashflowSettings(body) {
+  const res = await fetch(`${BASE}/cashflow/settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (!res.ok) throw new Error(await res.text())
+  return res.json()
+}
+
+export async function updatePromoPlan(promoId, body) {
+  const res = await fetch(`${BASE}/credit-cards/promos/${promoId}/plan`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (!res.ok) throw new Error(await res.text())
+  return res.json()
+}
+
+export async function getCashflowProjection(days = 180) {
   const res = await fetch(`${BASE}/cashflow/projection?days=${days}`)
   if (!res.ok) throw new Error(await res.text())
   return res.json()

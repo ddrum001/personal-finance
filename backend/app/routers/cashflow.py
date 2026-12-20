@@ -1,6 +1,6 @@
 import os
 import calendar
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, date as Day, datetime, timedelta, timezone
 from statistics import median, stdev as _stdev
 from typing import Optional
 
@@ -9,10 +9,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from plaid.api import plaid_api
 from plaid.model.accounts_balance_get_request import AccountsBalanceGetRequest
 from dotenv import load_dotenv
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from ..cashflow_engine import RECURRENCES, build_projection, get_cushion, set_cushion
 from ..database import get_db
-from ..models import Account, CashflowEntry, PlaidItem, Transaction
+from ..models import Account, CashflowEntry, CashflowOverride, PlaidItem, Transaction
 from ..schemas import CashflowEntryCreate, CashflowEntryOut
 
 load_dotenv()
@@ -30,59 +32,6 @@ def _add_months(d: date, months: int) -> date:
     month = month % 12 + 1
     day = min(d.day, calendar.monthrange(year, month)[1])
     return d.replace(year=year, month=month, day=day)
-
-
-def _next_occurrence(entry: CashflowEntry, after: date) -> Optional[date]:
-    """Advance entry.date by recurrence intervals until >= after."""
-    current = entry.date
-    while current < after:
-        if entry.recurrence == "monthly":
-            current = _add_months(current, 1)
-        elif entry.recurrence == "biweekly":
-            current += timedelta(weeks=2)
-        elif entry.recurrence == "weekly":
-            current += timedelta(weeks=1)
-        elif entry.recurrence == "quarterly":
-            current = _add_months(current, 3)
-        elif entry.recurrence == "yearly":
-            current = _add_months(current, 12)
-        else:
-            return None
-    return current
-
-
-def _expand_entry(entry: CashflowEntry, start_date: date, end_date: date) -> list[date]:
-    """Return all dates this entry falls on within [start_date, end_date]."""
-    if not entry.is_recurring or not entry.recurrence:
-        if start_date <= entry.date <= end_date:
-            return [entry.date]
-        return []
-
-    current = _next_occurrence(entry, start_date)
-    if current is None:
-        return []
-
-    instances = []
-    while current <= end_date:
-        eff_end = entry.recurrence_end_date or end_date
-        if current > eff_end:
-            break
-        instances.append(current)
-
-        if entry.recurrence == "monthly":
-            current = _add_months(current, 1)
-        elif entry.recurrence == "biweekly":
-            current += timedelta(weeks=2)
-        elif entry.recurrence == "weekly":
-            current += timedelta(weeks=1)
-        elif entry.recurrence == "quarterly":
-            current = _add_months(current, 3)
-        elif entry.recurrence == "yearly":
-            current = _add_months(current, 12)
-        else:
-            break
-
-    return instances
 
 
 def _plaid_client() -> plaid_api.PlaidApi:
@@ -105,6 +54,17 @@ def _plaid_client() -> plaid_api.PlaidApi:
 # CRUD
 # ---------------------------------------------------------------------------
 
+def _validate_entry(body: CashflowEntryCreate) -> None:
+    if body.is_recurring and body.recurrence not in RECURRENCES:
+        raise HTTPException(400, f"recurrence must be one of {', '.join(RECURRENCES)}")
+    if body.weekend_adjust not in (None, "before", "after"):
+        raise HTTPException(400, "weekend_adjust must be before, after or empty")
+    if body.second_day is not None and not 1 <= body.second_day <= 31:
+        raise HTTPException(400, "second_day must be 1-31")
+    if body.match_text is not None and not body.match_text.strip():
+        body.match_text = None
+
+
 @router.get("/entries", response_model=list[CashflowEntryOut])
 def list_entries(db: Session = Depends(get_db)):
     return db.query(CashflowEntry).order_by(CashflowEntry.date, CashflowEntry.id).all()
@@ -112,6 +72,7 @@ def list_entries(db: Session = Depends(get_db)):
 
 @router.post("/entries", response_model=CashflowEntryOut, status_code=201)
 def create_entry(body: CashflowEntryCreate, db: Session = Depends(get_db)):
+    _validate_entry(body)
     entry = CashflowEntry(**body.model_dump())
     db.add(entry)
     db.commit()
@@ -121,6 +82,7 @@ def create_entry(body: CashflowEntryCreate, db: Session = Depends(get_db)):
 
 @router.put("/entries/{entry_id}", response_model=CashflowEntryOut)
 def update_entry(entry_id: int, body: CashflowEntryCreate, db: Session = Depends(get_db)):
+    _validate_entry(body)
     entry = db.get(CashflowEntry, entry_id)
     if not entry:
         raise HTTPException(404, "Entry not found")
@@ -136,6 +98,11 @@ def delete_entry(entry_id: int, db: Session = Depends(get_db)):
     entry = db.get(CashflowEntry, entry_id)
     if not entry:
         raise HTTPException(404, "Entry not found")
+    (
+        db.query(CashflowOverride)
+        .filter(CashflowOverride.source_key == f"entry:{entry_id}")
+        .delete(synchronize_session=False)
+    )
     db.delete(entry)
     db.commit()
 
@@ -246,6 +213,7 @@ def get_recurring_suggestions(
 
         suggestions.append({
             "name": name,
+            "match_text": name,
             "amount": cashflow_amount,
             "recurrence": recurrence,
             "next_date": next_date,
@@ -259,56 +227,81 @@ def get_recurring_suggestions(
 
 @router.get("/projection")
 def get_projection(
-    days: int = Query(14, ge=7, le=365),
+    days: int = Query(180, ge=7, le=400),
     db: Session = Depends(get_db),
 ):
-    today = date.today()
-    end_date = today + timedelta(days=days)
+    return build_projection(db, days)
 
-    # Starting balance = sum of non-excluded checking accounts with a stored balance
-    accounts = db.query(Account).filter(Account.is_excluded == False).all()
-    balance_accounts = []
-    starting_balance = 0.0
-    for acct in accounts:
-        if acct.subtype in ("checking", "savings") and acct.balance is not None:
-            balance_accounts.append({
-                "account_id": acct.account_id,
-                "name": acct.name,
-                "mask": acct.mask,
-                "subtype": acct.subtype,
-                "balance": acct.balance,
-                "balance_updated_at": acct.balance_updated_at,
-            })
-            if acct.subtype == "checking":
-                starting_balance += acct.balance
 
-    # Expand all entries into dated rows
-    entries = db.query(CashflowEntry).all()
-    rows = []
-    for e in entries:
-        for d in _expand_entry(e, today, end_date):
-            rows.append({
-                "id": e.id,
-                "name": e.name,
-                "date": d,
-                "amount": e.amount,
-                "notes": e.notes,
-                "is_recurring": e.is_recurring,
-                "recurrence": e.recurrence,
-            })
+# ---------------------------------------------------------------------------
+# Per-occurrence overrides (confirm / change one / skip / mark paid)
+# ---------------------------------------------------------------------------
 
-    rows.sort(key=lambda x: (x["date"], x["id"]))
+class OverrideIn(BaseModel):
+    source_key: str
+    occurrence_date: Day
+    status: Optional[str] = None      # None | confirmed | posted | skipped
+    amount: Optional[float] = None
+    date: Optional[Day] = None
+    notes: Optional[str] = None
 
-    running = starting_balance
-    for row in rows:
-        running += row["amount"]
-        row["running_balance"] = round(running, 2)
 
-    return {
-        "starting_balance": round(starting_balance, 2),
-        "balance_accounts": balance_accounts,
-        "entries": rows,
-    }
+@router.put("/overrides")
+def upsert_override(body: OverrideIn, db: Session = Depends(get_db)):
+    if body.status not in (None, "confirmed", "posted", "skipped"):
+        raise HTTPException(400, "Invalid status")
+    if not body.source_key.split(":", 1)[0] in ("entry", "card", "promo"):
+        raise HTTPException(400, "Invalid source_key")
+    ov = (
+        db.query(CashflowOverride)
+        .filter(CashflowOverride.source_key == body.source_key,
+                CashflowOverride.occurrence_date == body.occurrence_date)
+        .first()
+    )
+    if not ov:
+        ov = CashflowOverride(source_key=body.source_key, occurrence_date=body.occurrence_date)
+        db.add(ov)
+    ov.status = body.status
+    ov.amount = body.amount
+    ov.date = body.date
+    ov.notes = body.notes
+    db.commit()
+    return {"ok": True}
+
+
+@router.delete("/overrides", status_code=204)
+def delete_override(
+    source_key: str = Query(...),
+    occurrence_date: date = Query(...),
+    db: Session = Depends(get_db),
+):
+    (
+        db.query(CashflowOverride)
+        .filter(CashflowOverride.source_key == source_key,
+                CashflowOverride.occurrence_date == occurrence_date)
+        .delete(synchronize_session=False)
+    )
+    db.commit()
+
+
+# ---------------------------------------------------------------------------
+# Settings
+# ---------------------------------------------------------------------------
+
+class CashflowSettings(BaseModel):
+    cushion: float = 0.0
+
+
+@router.get("/settings")
+def get_settings(db: Session = Depends(get_db)):
+    return {"cushion": get_cushion(db)}
+
+
+@router.put("/settings")
+def put_settings(body: CashflowSettings, db: Session = Depends(get_db)):
+    set_cushion(db, body.cushion)
+    db.commit()
+    return {"cushion": body.cushion}
 
 
 # ---------------------------------------------------------------------------
@@ -334,7 +327,13 @@ def refresh_balances(db: Session = Depends(get_db)):
                 acct = db.get(Account, acct_data["account_id"])
                 if acct:
                     balances = acct_data.get("balances", {})
-                    acct.balance = balances.get("current") if balances.get("current") is not None else balances.get("available")
+                    current, available = balances.get("current"), balances.get("available")
+                    if acct.subtype == "checking" and available is not None:
+                        # Available already reflects pending transactions, which the projection
+                        # treats as posted — so this keeps the two consistent.
+                        acct.balance = available
+                    else:
+                        acct.balance = current if current is not None else available
                     acct.balance_updated_at = now
                     updated += 1
         except plaid.ApiException:

@@ -47,7 +47,7 @@ function PromoModal({ promo, defaultAccountId, cards, onClose, onSave }) {
     if (isNaN(amt) || amt < 0) { setError('Amount must be a positive number'); return }
     setSaving(true); setError(null)
     try {
-      await onSave({ account_id: accountId, description: description.trim(), current_amount: amt, promo_end_date: endDate, promo_type: promoType, notes: notes.trim() || null })
+      await onSave({ account_id: accountId, description: description.trim(), current_amount: amt, promo_end_date: endDate, promo_type: promoType, payoff_plan: promo?.payoff_plan ?? 'checking', payoff_date: promo?.payoff_date ?? null, notes: notes.trim() || null })
       onClose()
     } catch (e) { setError(e.message) } finally { setSaving(false) }
   }

@@ -26,6 +26,7 @@ export default function RecurringSuggestionsModal({ onClose, onImported }) {
           key: i,
           selected: true,
           name: s.name,
+          match_text: s.match_text,
           amount: String(Math.abs(s.amount)),
           isIncome: s.amount > 0,
           recurrence: s.recurrence,
@@ -62,6 +63,7 @@ export default function RecurringSuggestionsModal({ onClose, onImported }) {
           is_recurring: true,
           recurrence: it.recurrence,
           recurrence_end_date: null,
+          match_text: it.match_text || null,
         })
       }).filter(Boolean))
       onImported()
